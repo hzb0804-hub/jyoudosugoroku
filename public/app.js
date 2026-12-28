@@ -31,6 +31,52 @@
   }
   function faceOf(ch) { return B.faceOf(ch); }
 
+  /* ================= 音效（public/sound.js，缺失/无音频环境时静默） =================
+   * 结果一律由逻辑先定，音效只伴随既有动画时序，不反过来影响任何判定。 */
+  function sfx(name, arg) {
+    var s = window.JodoSound;
+    if (s && typeof s[name] === 'function') {
+      try { s[name](arg); } catch (e) { /* 静默 */ }
+    }
+  }
+  /* 本地：棋子即时落位（renderTokens 以 snap 呈现），落格音随结算同时响 */
+  function sfxLocalMove(src, dst) {
+    if (dst === 'agari') { sfx('win'); return; }
+    if (dst === 'eichin') {
+      sfx('sink');
+      // CPU 局若因此独存结算，稍后补一记简短收束（over 在后续分支才定，这里延时回看）
+      if (mode === 'cpu') window.setTimeout(function () { if (over && over.kind === 'last') sfx('endShort'); }, 700);
+      return;
+    }
+    sfx('land');
+    var kind = jumpKind(src, dst);
+    if (kind === 'up') sfx('rise');
+    else if (kind === 'down') sfx('fall');
+  }
+  /* 联机：棋子走 tokens3d 的 560ms 跃起弧线，途中三记轻点、落点响落格/升坠/终局音 */
+  function sfxOnlineMove(lr) {
+    var animated = tokens3dOk && tokensApi;
+    if (animated) {
+      [110, 270, 420].forEach(function (ms, i) {
+        window.setTimeout(function () { sfx('step', i); }, ms);
+      });
+    }
+    window.setTimeout(function () {
+      if (lr.kind === 'win') { sfx('win'); return; }
+      if (lr.kind === 'sink') {
+        sfx('sink');
+        if (room && room.phase === 'finished' && room.endKind !== 'agari') {
+          window.setTimeout(function () { sfx('endShort'); }, 750);
+        }
+        return;
+      }
+      sfx('land');
+      var kind = jumpKind(lr.from, lr.to);
+      if (kind === 'up') sfx('rise');
+      else if (kind === 'down') sfx('fall');
+    }, animated ? 560 : 0);
+  }
+
   /* ================= 盘面（只建一次） =================
    * 定案呈现：整幅十界曼荼羅底画（art.js backdropSVG）＋格位签条。
    * 格位坐标只从 art.js 的 cellLayout()/tierTags() 读，本文件不写死坐标、
@@ -479,6 +525,7 @@
     } else {
       var dstCell = CELLS[dst];
       me.pos = dst;
+      sfxLocalMove(src, dst);
       var kind = jumpKind(src, dst);
       var cls = dst === 'agari' ? 'gold' : dst === 'eichin' ? 'bad' : kind === 'up' ? 'good' : kind === 'down' ? 'bad' : '';
       localLog = [{ text: who + '：' + srcCell.name + ' 掷「' + faceCh + '」→ ' + dstCell.name + '。', cls: cls }].concat(localLog).slice(0, 30);
@@ -553,9 +600,11 @@
     renderDiceCard();
     if (dice3dOk && diceApi) {
       diceFace = face;
+      sfx('dice', 950);
       diceApi.spinTo(face.ch, 950);
       window.setTimeout(function () { finishPendingLocal(id); }, 1900);
     } else {
+      sfx('dice', 900);
       var n = 0;
       var iv = window.setInterval(function () {
         diceFace = FACES[Math.floor(Math.random() * 6)];
@@ -692,15 +741,19 @@
     var lr = room.lastRoll;
     if (lr && lr.seq !== lastSeq) {
       lastSeq = lr.seq;
+      // 棋子在本次 renderTokens(false) 时已起跳：飞跳/落格音效从这一刻起贴合 560ms 弧线
+      if (lr.to && lr.to !== lr.from) sfxOnlineMove(lr);
       onlineFace = faceOf(lr.face);
       onlineRolling = true;
       renderDiceCard();
       if (dice3dOk && diceApi) {
         // 服务器已定结果：3D 骰转到该面，停稳后棋子才跳格。
         onlinePending = lr;
+        sfx('dice', 850);
         diceApi.spinTo(lr.face, 850);
         window.setTimeout(function () { applyOnlineRoll(lr); }, 1600);
       } else {
+        sfx('dice', 560);
         var n = 0;
         var iv = window.setInterval(function () {
           onlineFace = FACES[Math.floor(Math.random() * 6)];
