@@ -1,0 +1,836 @@
+/* 净土双六独立站前端 —— 移植自 Muse 空间《净土双六联机版》client/src/App.tsx
+ * （原生 JS 版）：盘面（整幅曼荼羅底画＋格位签条，美术全出自 art.js）、飞往表、单人/CPU
+ * 本地对局（与空间版同一结算口径，结果在掷骰开始时即定、3D 骰只演动画）、
+ * 联机对战（短轮询同步，服务器定结果）、3D 文字骰与 3D 行者棋子（失败静默
+ * 回退平面显示）。跳格一律查 window.JodoBoard 的飞跳表，本地不另设规则。
+ */
+(function () {
+  'use strict';
+  var B = window.JodoBoard;
+  var A = window.JodoArt; // 美术模块（public/art.js，可整体替换；此处只经其接口取图）
+  var FACES = B.FACES, CELLS = B.CELLS, TIERS = B.TIERS, KEYSET = B.KEY, SUBMAP = B.SUB;
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[<>&"']/g, function (c) {
+      return { '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function tierName(cellId) {
+    var c = CELLS[cellId];
+    if (!c) return '';
+    return c.tier === 0 ? '出发点' : (TIERS[c.tier] ? TIERS[c.tier].label : '');
+  }
+  function jumpKind(src, dst) {
+    if (!dst) return 'stay';
+    var s = CELLS[src], d = CELLS[dst];
+    if (!s || !d) return 'same';
+    if (dst === 'agari' || d.tier > s.tier) return 'up';
+    if (d.tier < s.tier) return 'down';
+    return 'same';
+  }
+  function faceOf(ch) { return B.faceOf(ch); }
+
+  /* ================= 盘面（只建一次） =================
+   * 定案呈现：整幅十界曼荼羅底画（art.js backdropSVG）＋格位签条。
+   * 格位坐标只从 art.js 的 cellLayout()/tierTags() 读，本文件不写死坐标、
+   * 不内嵌图元；最终大画与格位数据交付后只换 art.js。 */
+  var cellEls = {}; // id -> {root, tokensEl}
+  function pct(x, total) { return (x / total * 100).toFixed(3) + '%'; }
+  function buildBoard() {
+    var board = $('board');
+    board.classList.add('mandala');
+    var layout = A.cellLayout();
+    var frag = document.createDocumentFragment();
+    var bg = document.createElement('div');
+    bg.className = 'mandala-bg';
+    bg.setAttribute('aria-hidden', 'true');
+    bg.innerHTML = A.backdropSVG();
+    frag.appendChild(bg);
+    A.tierTags().forEach(function (tg) {
+      var d = document.createElement('div');
+      d.className = 'tiertag tl' + tg.tier;
+      d.style.left = pct(tg.x, A.BOARD_W);
+      d.style.top = pct(tg.y, A.BOARD_H);
+      d.textContent = tg.label;
+      frag.appendChild(d);
+    });
+    Object.keys(CELLS).forEach(function (id) {
+      var cell = CELLS[id];
+      var pos = layout[id];
+      if (!pos) return;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('data-cell', id);
+      if (id === 'start') {
+        btn.className = 'cellchip startchip key';
+        btn.setAttribute('aria-label', '南阎浮州 出发点');
+        btn.innerHTML = '<span class="nm">南阎浮州</span><span class="sub">出发点 · 六字皆有飞往</span><div class="tokens"></div>';
+      } else {
+        btn.className = 'cellchip' + (KEYSET[id] ? ' key' : '') + (id === 'agari' ? ' agaricell' : '') + (id === 'eichin' ? ' eichin' : '');
+        btn.setAttribute('aria-label', cell.name);
+        btn.innerHTML = '<span class="nm">' + esc(cell.name) + '</span><div class="tokens"></div>';
+      }
+      btn.style.left = pct(pos.x, A.BOARD_W);
+      btn.style.top = pct(pos.y, A.BOARD_H);
+      btn.addEventListener('click', function () { setInspected(id); });
+      frag.appendChild(btn);
+      cellEls[id] = { root: btn, tokensEl: btn.querySelector('.tokens') };
+    });
+    board.appendChild(frag);
+  }
+
+  /* ================= 状态 ================= */
+  var SESSION_KEY = 'jt-sugoroku-online-session';
+  function loadSession() {
+    try {
+      var raw = localStorage.getItem(SESSION_KEY);
+      if (!raw) return null;
+      var s = JSON.parse(raw);
+      return s.code && s.playerId ? s : null;
+    } catch (e) { return null; }
+  }
+  var session = loadSession();
+  var mode = session ? 'online' : 'solo';
+  var inspected = 'start';
+
+  /* 本地对局 */
+  /* 对战电脑总人数（含我），可选 2/3/4；电脑按甲乙丙命名（参照选官图站多人电脑局） */
+  var cpuCount = 2;
+  var CPU_DEFS = [
+    { name: '电脑·甲', short: '甲' },
+    { name: '电脑·乙', short: '乙' },
+    { name: '电脑·丙', short: '丙' }
+  ];
+  function freshLocalPlayers() {
+    var ps = [{ name: '你', short: '莲', pos: 'start', rolls: 0, alive: true }];
+    if (mode === 'cpu') {
+      for (var i = 0; i < cpuCount - 1; i++) {
+        ps.push({ name: CPU_DEFS[i].name, short: CPU_DEFS[i].short, pos: 'start', rolls: 0, alive: true });
+      }
+    }
+    return ps;
+  }
+  /* 下一位未出局者（出局跳过，与联机服务器 applyRoll 的轮转同一口径） */
+  function nextAliveLocal(from) {
+    for (var step = 1; step <= players.length; step++) {
+      var i = (from + step) % players.length;
+      if (players[i].alive) return i;
+    }
+    return from;
+  }
+  var players = freshLocalPlayers();
+  var turn = 0;
+  var over = null; // {kind:'agari'|'eichin', winner:idx}
+  var localLog = [{ text: '新局开始。众人在南阎浮州，请掷骰。', cls: 'gold' }];
+  var diceFace = FACES[5];
+  var diceInfo = '未掷。所在：南阎浮州——六字皆有飞往。';
+  var rolling = false;
+  var hopId = null;
+  var lastFace = null;
+  var busy = false;
+  var pendingLocal = null; // {faceCh, players, turn, id}
+  var rollSeqLocal = 0;
+  var localGen = 0; // 本地局代次：重开局时递增，令上一局排队的电脑自动回合失效
+
+  /* 联机 */
+  var room = null;
+  var formError = '';
+  var onlineFace = FACES[5];
+  var onlineRolling = false;
+  var onlineHop = null;
+  var lastSeq = 0;
+  var onlinePending = null;
+  var dismissedEnd = null;
+  var pollTimer = null;
+  var acting = false; // start/roll/restart 请求中
+
+  /* 3D 可用性 */
+  var dice3dOk = true;
+  var diceApi = null;
+  var tokens3dOk = false;
+  var tokensApi = null;
+
+  /* ================= 棋子呈现 ================= */
+  function currentTokens() {
+    var list = [];
+    if (mode === 'online') {
+      if (room) {
+        room.players.forEach(function (p) {
+          list.push({ cellId: p.pos, key: 's' + p.seat, label: (p.name || '？').slice(0, 1), cls: 'c' + p.seat, colorIdx: p.seat });
+        });
+      }
+    } else {
+      var ps = mode === 'solo' ? players.slice(0, 1) : players;
+      ps.forEach(function (p, i) {
+        list.push({ cellId: p.pos, key: 'l' + i, label: p.short, cls: 'c' + i, colorIdx: i });
+      });
+    }
+    return list;
+  }
+  function renderTokens(snap) {
+    var list = currentTokens();
+    if (tokens3dOk && tokensApi) {
+      tokensApi.sync(list.map(function (t) { return { key: t.key, cellId: t.cellId, colorIdx: t.colorIdx }; }), snap);
+      // 3D 模式下平面标记清空
+      Object.keys(cellEls).forEach(function (id) { cellEls[id].tokensEl.innerHTML = ''; });
+    } else {
+      var byCell = {};
+      list.forEach(function (t) { (byCell[t.cellId] = byCell[t.cellId] || []).push(t); });
+      Object.keys(cellEls).forEach(function (id) {
+        var el = cellEls[id].tokensEl;
+        var ts = byCell[id] || [];
+        el.innerHTML = ts.map(function (tk) {
+          return '<span class="token ' + tk.cls + '">' + esc(tk.label) + '</span>';
+        }).join('');
+      });
+    }
+  }
+
+  /* ================= 飞往表 ================= */
+  function highlightFace() {
+    if (mode === 'online') {
+      var lr = room && room.lastRoll;
+      return lr && (inspected === lr.from || inspected === lr.to) ? lr.face : null;
+    }
+    return lastFace;
+  }
+  function renderJumpTable() {
+    var c = CELLS[inspected];
+    if (!c) return;
+    var hf = highlightFace();
+    var rows = FACES.map(function (f) {
+      var dst = B.jumpDest(inspected, f.ch);
+      var kind = jumpKind(inspected, dst);
+      var cellHtml;
+      if (dst) {
+        var dc = CELLS[dst];
+        cellHtml = esc(dc.name) + (dc.tier ? ' <span style="color:var(--ink2);font-weight:400">' + esc(TIERS[dc.tier].label) + '</span>' : '');
+      } else {
+        cellHtml = '―（留原地）';
+      }
+      return '<tr' + (hf === f.ch ? ' class="hit"' : '') + '><td class="face">' + f.ch + '</td><td class="' + (dst ? kind : 'stay') + '">' + cellHtml + '</td></tr>';
+    }).join('');
+    $('jump-card').innerHTML =
+      '<h3>飞往表</h3>' +
+      '<div class="inspectname">' + esc(c.name) + (c.tier ? '——' + esc(TIERS[c.tier].label) : '（出发点）') + '</div>' +
+      '<div class="inspectsub">' + esc(SUBMAP[inspected] || '') + '</div>' +
+      '<table class="jumptable" aria-label="所选格子的飞往表"><thead><tr><th>文字</th><th>飞往</th></tr></thead><tbody>' + rows + '</tbody></table>';
+  }
+  function setInspected(id) {
+    inspected = id;
+    Object.keys(cellEls).forEach(function (k) { cellEls[k].root.classList.toggle('sel', k === id); });
+    renderJumpTable();
+  }
+  function setHop(id) {
+    if (hopId && cellEls[hopId]) cellEls[hopId].root.classList.remove('hop');
+    hopId = id;
+    if (id && cellEls[id]) {
+      cellEls[id].root.classList.add('hop');
+      cellEls[id].root.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }
+
+  /* ================= 记录 ================= */
+  function renderLog() {
+    var el = $('log');
+    if (mode === 'online') {
+      if (!room) { el.innerHTML = '<div class="ev">尚未入房。</div>'; return; }
+      el.innerHTML = room.log.map(function (line) {
+        var cls = (line.indexOf('登顶成佛') >= 0 || line.indexOf('开局') >= 0) ? 'gold' : (line.indexOf('永沉') >= 0 ? 'bad' : '');
+        return '<div class="ev ' + cls + '">' + esc(line) + '</div>';
+      }).join('');
+    } else {
+      el.innerHTML = localLog.length
+        ? localLog.map(function (ev) { return '<div class="ev ' + ev.cls + '">' + esc(ev.text) + '</div>'; }).join('')
+        : '<div class="ev">暂无记录。</div>';
+    }
+  }
+
+  /* ================= 对局卡（模式与玩家/房间） ================= */
+  function renderGameCard() {
+    var el = $('game-card');
+    var html = '<h3>对局</h3>' +
+      '<div class="modebar" role="group" aria-label="模式">' +
+      '<button type="button" data-mode="solo" class="' + (mode === 'solo' ? 'on' : '') + '">独自旅行</button>' +
+      '<button type="button" data-mode="cpu" class="' + (mode === 'cpu' ? 'on' : '') + '">对战电脑（CPU）</button>' +
+      '<button type="button" data-mode="online" class="' + (mode === 'online' ? 'on' : '') + '">联机对战</button>' +
+      '</div>';
+    if (mode === 'cpu') {
+      html += '<div class="cpubar" role="group" aria-label="对战人数">' +
+        '<span class="cpubar-label">总人数</span>' +
+        [2, 3, 4].map(function (n) {
+          return '<button type="button" data-count="' + n + '"' + (cpuCount === n ? ' class="on"' : '') + '>' + n + '人</button>';
+        }).join('') + '</div>';
+    }
+    if (mode !== 'online') {
+      var rows = '';
+      players.forEach(function (p, i) { rows += prowLocal(i); });
+      html += '<div class="players" style="margin-top:10px">' + rows + '</div>';
+    } else if (!session) {
+      html += onlineEntryHtml();
+    } else if (!room) {
+      html += '<p class="waitnote">正在连接房间 ' + esc(session.code) + '…若房间已不存在，可退出后重新建房。</p>' +
+        '<button type="button" class="subbtn" style="margin-top:8px" id="btn-leave">退出房间</button>';
+    } else {
+      html += roomHtml();
+    }
+    el.innerHTML = html;
+    // 绑定
+    el.querySelectorAll('.modebar button').forEach(function (b) {
+      b.addEventListener('click', function () { switchMode(b.getAttribute('data-mode')); });
+    });
+    el.querySelectorAll('.cpubar button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var n = parseInt(b.getAttribute('data-count'), 10);
+        if (n === cpuCount) return; // 点当前人数不重开
+        cpuCount = n;
+        if (mode === 'cpu') resetLocal();
+      });
+    });
+    if (mode === 'online') bindOnline(el);
+  }
+  function prowLocal(i) {
+    var p = players[i];
+    var isTurn = turn === i && !over && p.alive;
+    return '<div class="prow' + (isTurn ? ' turn' : '') + (!p.alive ? ' dead' : '') + '">' +
+      '<div class="ava c' + i + '">' + p.short + '</div>' +
+      '<div class="who"><div class="n">' + (i === 0 ? '你（莲之旅人）' : esc(p.name) + '（空之旅人）') + (!p.alive ? ' · 已永沉' : '') + '</div>' +
+      '<div class="pos">' + esc(CELLS[p.pos].name) + '（' + esc(tierName(p.pos)) + '）</div></div>' +
+      '<div class="rolls">已掷<br>' + p.rolls + ' 次</div></div>';
+  }
+  function onlineEntryHtml() {
+    return '<div style="margin-top:10px">' +
+      '<div class="field"><label for="jt-name">你的名字</label>' +
+      '<input id="jt-name" maxlength="12" placeholder="如：莲友" autocomplete="off"></div>' +
+      '<button type="button" class="rollbtn" style="margin-top:0" id="btn-create">创建房间（当房主）</button>' +
+      '<div class="field" style="margin-top:14px"><label for="jt-code">房号（加入朋友的房间）</label>' +
+      '<input id="jt-code" maxlength="6" placeholder="6 位房号" autocomplete="off"></div>' +
+      '<div class="field"><label for="jt-pin">回座口令（回原座位时填，新入座留空）</label>' +
+      '<input id="jt-pin" maxlength="4" placeholder="4 位数字" autocomplete="off" inputmode="numeric"></div>' +
+      '<button type="button" class="subbtn" id="btn-join">输入房号加入</button>' +
+      (formError ? '<p class="formerr" role="alert">' + esc(formError) + '</p>' : '') +
+      '<p class="waitnote">联机 2–4 人：房主建房得房号，朋友在各自设备打开本页输号入座，轮流掷骰、全房同步。</p></div>';
+  }
+  function roomHtml() {
+    var mySeat = room.youSeat;
+    var me = room.players.find(function (p) { return p.seat === mySeat; });
+    var isHost = !!(me && me.isHost);
+    var html = '<div style="margin-top:10px">' +
+      '<div class="roomcode" aria-label="房号 ' + esc(room.code) + '">' + esc(room.code) + '</div>' +
+      '<p class="waitnote">把房号告诉朋友，他们在各自设备上打开本页、选「联机对战」输号入座。你的回座口令是 <b>' +
+      esc(session.pin) + '</b>——换设备或刷新后，凭房号＋名字＋口令回原座位。</p>' +
+      '<div class="players" style="margin-top:10px">';
+    room.players.forEach(function (p) {
+      html += '<div class="prow' + (room.phase === 'playing' && room.turnSeat === p.seat ? ' turn' : '') + (!p.alive ? ' dead' : '') + '">' +
+        '<div class="ava c' + p.seat + '">' + esc((p.name || '？').slice(0, 1)) + '</div>' +
+        '<div class="who"><div class="n">' + esc(p.name) + (p.isHost ? '（房主）' : '') + (p.seat === mySeat ? ' · 你' : '') + (!p.alive ? ' · 已永沉' : '') + '</div>' +
+        '<div class="pos">' + esc(CELLS[p.pos].name) + '（' + esc(tierName(p.pos)) + '）</div></div>' +
+        '<div class="rolls">已掷<br>' + p.rolls + ' 次</div></div>';
+    });
+    if (room.phase === 'lobby') {
+      for (var i = room.players.length; i < 4; i++) {
+        html += '<div class="seatempty">空座——等朋友入座（' + (i + 1) + '/4）</div>';
+      }
+    }
+    html += '</div>';
+    if (room.phase === 'lobby') {
+      if (isHost) {
+        html += '<button type="button" class="rollbtn" id="btn-start"' + (room.players.length < 2 || acting ? ' disabled' : '') + '>开始游戏</button>';
+      } else {
+        html += '<p class="waitnote">已入座，等房主开始游戏。</p>';
+      }
+      if (room.players.length < 2) html += '<p class="waitnote">至少 2 人才能开始。</p>';
+    }
+    if (room.phase === 'finished' && isHost) {
+      html += '<button type="button" class="rollbtn" id="btn-restart"' + (acting ? ' disabled' : '') + '>房主重开一局</button>';
+    }
+    html += '<button type="button" class="subbtn" style="margin-top:8px" id="btn-leave">退出房间</button>';
+    if (formError) html += '<p class="formerr" role="alert">' + esc(formError) + '</p>';
+    html += '</div>';
+    return html;
+  }
+  function bindOnline(el) {
+    var create = el.querySelector('#btn-create');
+    if (create) create.addEventListener('click', function () {
+      var name = el.querySelector('#jt-name').value.trim();
+      if (!name) { formError = '先填你的名字，再建房。'; renderGameCard(); return; }
+      createRoom(name);
+    });
+    var join = el.querySelector('#btn-join');
+    if (join) join.addEventListener('click', function () {
+      var name = el.querySelector('#jt-name').value.trim();
+      var code = el.querySelector('#jt-code').value.trim().toUpperCase();
+      var pin = el.querySelector('#jt-pin').value.trim();
+      if (!name) { formError = '先填你的名字，再入座。'; renderGameCard(); return; }
+      if (!code) { formError = '先填房号。'; renderGameCard(); return; }
+      joinRoom(code, name, pin);
+    });
+    var start = el.querySelector('#btn-start');
+    if (start) start.addEventListener('click', roomAction.bind(null, 'start'));
+    var restart = el.querySelector('#btn-restart');
+    if (restart) restart.addEventListener('click', roomAction.bind(null, 'restart'));
+    var leave = el.querySelector('#btn-leave');
+    if (leave) leave.addEventListener('click', leaveRoom);
+  }
+
+  /* ================= 骰子卡 ================= */
+  function renderDiceCard() {
+    var el = $('dice-card');
+    if (diceApi) { diceApi.dispose(); diceApi = null; }
+    var face = mode === 'online' ? onlineFace : diceFace;
+    var isRolling = mode === 'online' ? onlineRolling : rolling;
+    var info = mode === 'online' ? onlineDiceInfo() : diceInfo;
+    var html = '<h3>文字骰</h3><div class="dicezone">' +
+      (dice3dOk
+        ? '<div class="dice3d" id="dice3d-host" role="img" aria-label="文字骰（3D）：' + face.ch + '"></div>'
+        : '<div class="dice' + (isRolling ? ' rolling' : '') + '" id="flat-dice" aria-label="文字骰：' + face.ch + '"><div class="ch">' + face.ch + '</div><div class="kana">' + face.kana + '</div></div>') +
+      '<div class="diceinfo" id="diceinfo">' + info + '</div></div>';
+    if (mode !== 'online') {
+      var cpuTurn = mode === 'cpu' && turn !== 0 && !over;
+      html += '<button type="button" class="rollbtn" id="btn-roll"' + (rolling || over || cpuTurn ? ' disabled' : '') + '>' +
+        (cpuTurn ? esc(players[turn].name) + ' 掷骰中…' : '掷 骰') + '</button>' +
+        '<button type="button" class="subbtn" style="margin-top:8px" id="btn-reset">从头再来</button>';
+      if (mode === 'cpu' && !players[0].alive && !over) {
+        html += '<p class="waitnote">你已堕永沉出局，余下旅程观战即可。</p>';
+      }
+    } else if (session && room) {
+      if (room.phase === 'playing') {
+        var myTurn = isMyTurn();
+        html += '<button type="button" class="rollbtn" id="btn-roll"' + (!myTurn || acting || onlineRolling ? ' disabled' : '') + '>' +
+          (myTurn ? '掷 骰' : '等 ' + esc(turnPlayerName()) + ' 掷骰…') + '</button>';
+        var me = room.players.find(function (p) { return p.seat === room.youSeat; });
+        if (me && !me.alive) html += '<p class="waitnote">你已堕永沉出局，余下旅程观战即可。</p>';
+      } else if (room.phase === 'lobby') {
+        html += '<p class="waitnote">游戏开始后，轮到谁谁掷骰，其他人看盘面同步。</p>';
+      } else if (room.phase === 'finished') {
+        html += '<p class="waitnote">本局已结算。房主可重开一局。</p>';
+      }
+    }
+    el.innerHTML = html;
+    if (dice3dOk) {
+      var host = $('dice3d-host');
+      diceApi = window.JodoDice3D.create(host, {
+        face: face.ch,
+        onRest: onDiceRest,
+        onUnavailable: function () { dice3dOk = false; renderDiceCard(); renderTokens(true); }
+      });
+      if (!diceApi.ok) { dice3dOk = false; renderDiceCard(); return; }
+    }
+    var rollBtn = $('btn-roll');
+    if (rollBtn) rollBtn.addEventListener('click', function () {
+      if (mode === 'online') roomAction('roll');
+      else doLocalRoll();
+    });
+    var resetBtn = $('btn-reset');
+    if (resetBtn) resetBtn.addEventListener('click', resetLocal);
+  }
+  function updateDiceInfo() {
+    var el = $('diceinfo');
+    if (el) el.innerHTML = mode === 'online' ? onlineDiceInfo() : diceInfo;
+    var fd = $('flat-dice');
+    if (fd) {
+      var face = mode === 'online' ? onlineFace : diceFace;
+      fd.querySelector('.ch').textContent = face.ch;
+      fd.querySelector('.kana').textContent = face.kana;
+      fd.classList.toggle('rolling', mode === 'online' ? onlineRolling : rolling);
+      fd.setAttribute('aria-label', '文字骰：' + face.ch);
+    }
+  }
+  function onDiceRest() {
+    if (mode === 'online') {
+      if (onlinePending) applyOnlineRoll(onlinePending);
+    } else if (pendingLocal) {
+      finishPendingLocal(pendingLocal.id);
+    }
+  }
+
+  /* ================= 本地对局逻辑（移植空间版） ================= */
+  function resetLocal() {
+    localGen++;
+    players = freshLocalPlayers();
+    turn = 0;
+    over = null;
+    diceFace = FACES[5];
+    diceInfo = '未掷。所在：南阎浮州——六字皆有飞往。';
+    localLog = [{ text: '新局开始。众人在南阎浮州，请掷骰。', cls: 'gold' }];
+    hopId = null;
+    lastFace = null;
+    pendingLocal = null;
+    busy = false;
+    rolling = false;
+    setInspected('start');
+    setHop(null);
+    renderAll();
+  }
+  function finishLocalRoll(faceCh, curPlayers, curTurn) {
+    var p = curPlayers[curTurn];
+    var src = p.pos;
+    var srcCell = CELLS[src];
+    var next = curPlayers.map(function (x) { return Object.assign({}, x); });
+    var me = next[curTurn];
+    me.rolls += 1;
+    var dst = B.jumpDest(src, faceCh);
+    var who = p.name;
+    if (!dst) {
+      localLog = [{ text: who + '：' + srcCell.name + ' 掷「' + faceCh + '」——未写飞往，留原地。', cls: '' }].concat(localLog).slice(0, 30);
+      diceInfo = '掷「' + faceCh + '」（' + faceOf(faceCh).kana + '）。' + srcCell.name + ' 未写此字飞往，留原地。';
+      setInspected(src);
+    } else {
+      var dstCell = CELLS[dst];
+      me.pos = dst;
+      var kind = jumpKind(src, dst);
+      var cls = dst === 'agari' ? 'gold' : dst === 'eichin' ? 'bad' : kind === 'up' ? 'good' : kind === 'down' ? 'bad' : '';
+      localLog = [{ text: who + '：' + srcCell.name + ' 掷「' + faceCh + '」→ ' + dstCell.name + '。', cls: cls }].concat(localLog).slice(0, 30);
+      diceInfo = '掷「' + faceCh + '」（' + faceOf(faceCh).kana + '）。' + srcCell.name + ' → ' + dstCell.name + '（' + tierName(dst) + '）。';
+      setInspected(dst);
+      if (dst === 'agari') {
+        players = next;
+        over = { kind: 'agari', winner: curTurn };
+        busy = false;
+        rolling = false;
+        setHop(dst);
+        renderAll();
+        renderOverlay();
+        return;
+      }
+      if (dst === 'eichin') {
+        me.alive = false;
+        players = next;
+        busy = false;
+        rolling = false;
+        setHop(dst);
+        if (mode === 'cpu') {
+          /* 对战电脑：永沉只淘汰本人，余者继续；只剩一人未沉时那人独存胜
+           * ——与联机服务器 applyRoll 同一口径，不整局作废。 */
+          localLog = [{ text: who + ' 堕入永沉，出局。', cls: 'bad' }].concat(localLog).slice(0, 30);
+          var aliveIdx = [];
+          next.forEach(function (x, xi) { if (x.alive) aliveIdx.push(xi); });
+          if (aliveIdx.length === 1) {
+            over = { kind: 'last', winner: aliveIdx[0] };
+            localLog = [{ text: '只剩 ' + next[aliveIdx[0]].name + ' 未沉，本局结算。', cls: 'gold' }].concat(localLog).slice(0, 30);
+            renderAll();
+            renderOverlay();
+            return;
+          }
+          turn = nextAliveLocal(curTurn);
+          renderAll();
+          maybeCpuTurn();
+          return;
+        }
+        /* 独自旅行：本人堕永沉即终局（原行为不变） */
+        over = { kind: 'eichin', winner: curTurn };
+        renderAll();
+        renderOverlay();
+        return;
+      }
+      setHop(dst);
+    }
+    players = next;
+    busy = false;
+    rolling = false;
+    if (mode === 'cpu') turn = nextAliveLocal(curTurn);
+    renderAll();
+    maybeCpuTurn();
+  }
+  function finishPendingLocal(id) {
+    var p = pendingLocal;
+    if (!p || p.id !== id) return;
+    pendingLocal = null;
+    lastFace = p.faceCh;
+    finishLocalRoll(p.faceCh, p.players, p.turn);
+  }
+  function doLocalRoll() {
+    if (busy || over) return;
+    var p = players[turn];
+    if (!p || !p.alive) return;
+    // 结果在掷骰开始时即定下：3D 骰只负责把动画停在这张面上。
+    var face = FACES[Math.floor(Math.random() * 6)];
+    var id = ++rollSeqLocal;
+    pendingLocal = { faceCh: face.ch, players: players, turn: turn, id: id };
+    busy = true;
+    rolling = true;
+    renderDiceCard();
+    if (dice3dOk && diceApi) {
+      diceFace = face;
+      diceApi.spinTo(face.ch, 950);
+      window.setTimeout(function () { finishPendingLocal(id); }, 1900);
+    } else {
+      var n = 0;
+      var iv = window.setInterval(function () {
+        diceFace = FACES[Math.floor(Math.random() * 6)];
+        updateDiceInfo();
+        n += 1;
+        if (n > 11) {
+          window.clearInterval(iv);
+          diceFace = face;
+          updateDiceInfo();
+          finishPendingLocal(id);
+        }
+      }, 75);
+    }
+  }
+  function maybeCpuTurn() {
+    if (mode !== 'cpu' || over || turn === 0) return;
+    var gen = localGen;
+    window.setTimeout(function () {
+      if (gen === localGen && mode === 'cpu' && !over && turn !== 0 && players[turn] && players[turn].alive && !busy) doLocalRoll();
+    }, 950);
+  }
+
+  /* ================= 联机 ================= */
+  function api(path, body) {
+    var opt = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {};
+    return fetch(path, opt).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (data) { return { status: r.status, data: data }; });
+    });
+  }
+  function saveSession() {
+    if (session) localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    else localStorage.removeItem(SESSION_KEY);
+  }
+  function createRoom(name) {
+    acting = true;
+    api('/api/rooms', { name: name }).then(function (r) {
+      acting = false;
+      if (r.status !== 200) { formError = '建房失败，请再试一次。'; renderGameCard(); return; }
+      session = { code: r.data.code, playerId: r.data.playerId, pin: r.data.pin };
+      saveSession();
+      formError = '';
+      lastSeq = 0;
+      applyRoom(r.data.state);
+    }).catch(function () { acting = false; formError = '建房失败，请再试一次。'; renderGameCard(); });
+  }
+  function joinRoom(code, name, pin) {
+    acting = true;
+    api('/api/rooms/' + encodeURIComponent(code) + '/join', { name: name, pin: pin || undefined }).then(function (r) {
+      acting = false;
+      if (r.status !== 200) {
+        formError = r.data.error || '加入失败，请再试一次。';
+        if (r.data.state) applyRoom(r.data.state);
+        renderGameCard();
+        return;
+      }
+      session = { code: r.data.code, playerId: r.data.playerId, pin: r.data.pin };
+      saveSession();
+      formError = '';
+      applyRoom(r.data.state);
+    }).catch(function () { acting = false; formError = '加入失败，请再试一次。'; renderGameCard(); });
+  }
+  function roomAction(action) {
+    if (!session || acting) return;
+    acting = true;
+    renderGameCard();
+    renderDiceCard();
+    api('/api/rooms/' + encodeURIComponent(session.code) + '/' + action, { playerId: session.playerId, token: session.pin }).then(function (r) {
+      acting = false;
+      if (r.data.state) applyRoom(r.data.state);
+      if (r.status !== 200) formError = r.data.error || '操作失败，请再试一次。';
+      else formError = '';
+      renderGameCard();
+      renderDiceCard();
+    }).catch(function () {
+      acting = false;
+      formError = '操作失败，请再试一次。';
+      renderGameCard();
+      renderDiceCard();
+    });
+  }
+  function pollRoom() {
+    if (mode !== 'online' || !session) return;
+    api('/api/rooms/' + encodeURIComponent(session.code) + '/state?playerId=' + encodeURIComponent(session.playerId) + '&token=' + encodeURIComponent(session.pin)).then(function (r) {
+      if (r.status === 200 && r.data.state) applyRoom(r.data.state);
+      else if (r.status === 404) { room = null; renderGameCard(); renderDiceCard(); renderLog(); }
+    }).catch(function () {});
+  }
+  function startPolling() {
+    if (pollTimer) window.clearInterval(pollTimer);
+    pollTimer = window.setInterval(pollRoom, 1500);
+  }
+  function leaveRoom() {
+    session = null;
+    saveSession();
+    room = null;
+    lastSeq = 0;
+    dismissedEnd = null;
+    formError = '';
+    renderAll();
+    renderOverlay();
+  }
+  function isMyTurn() {
+    if (!room || room.phase !== 'playing' || room.youSeat === null) return false;
+    var me = room.players.find(function (p) { return p.seat === room.youSeat; });
+    return room.turnSeat === room.youSeat && !!(me && me.alive);
+  }
+  function turnPlayerName() {
+    if (!room) return '';
+    var p = room.players.find(function (x) { return x.seat === room.turnSeat; });
+    return p ? p.name : '';
+  }
+  function onlineDiceInfo() {
+    if (!room) return '先建房或凭房号加入。';
+    if (room.phase === 'lobby') return '已入座 ' + room.players.length + ' 人。等房主开始。';
+    var lr = room.lastRoll;
+    if (!lr) return '开局——众人皆在南阎浮州，六字皆有飞往。';
+    var who = '';
+    room.players.forEach(function (p) { if (p.seat === lr.seat) who = p.name; });
+    var fromName = CELLS[lr.from] ? CELLS[lr.from].name : '';
+    if (lr.kind === 'stay') return who + '：' + fromName + ' 掷「' + lr.face + '」——未写飞往，留原地。';
+    var toName = lr.to && CELLS[lr.to] ? CELLS[lr.to].name : '';
+    if (lr.kind === 'win') return who + '：' + fromName + ' 掷「' + lr.face + '」→ 佛——登顶成佛！';
+    if (lr.kind === 'sink') return who + '：' + fromName + ' 掷「' + lr.face + '」→ 永沉，出局。';
+    return who + '：' + fromName + ' 掷「' + lr.face + '」→ ' + toName + '。';
+  }
+  function applyRoom(state) {
+    var prevPhase = room ? room.phase : null;
+    room = state;
+    renderGameCard();
+    renderLog();
+    renderTokens(false);
+    updateDiceInfo();
+    renderJumpTable();
+    var lr = room.lastRoll;
+    if (lr && lr.seq !== lastSeq) {
+      lastSeq = lr.seq;
+      onlineFace = faceOf(lr.face);
+      onlineRolling = true;
+      renderDiceCard();
+      if (dice3dOk && diceApi) {
+        // 服务器已定结果：3D 骰转到该面，停稳后棋子才跳格。
+        onlinePending = lr;
+        diceApi.spinTo(lr.face, 850);
+        window.setTimeout(function () { applyOnlineRoll(lr); }, 1600);
+      } else {
+        var n = 0;
+        var iv = window.setInterval(function () {
+          onlineFace = FACES[Math.floor(Math.random() * 6)];
+          updateDiceInfo();
+          n += 1;
+          if (n > 7) {
+            window.clearInterval(iv);
+            onlineFace = faceOf(lr.face);
+            onlineRolling = false;
+            applyOnlineRoll(lr);
+          }
+        }, 70);
+      }
+    } else {
+      renderDiceCard();
+    }
+    if (room.phase === 'finished' && prevPhase !== 'finished') renderOverlay();
+    if (room.phase !== 'finished') renderOverlay();
+  }
+  function applyOnlineRoll(lr) {
+    if (!onlinePending || onlinePending.seq !== lr.seq) return;
+    onlinePending = null;
+    onlineRolling = false;
+    setHop(lr.to || lr.from);
+    setInspected(lr.to || lr.from);
+    renderTokens(false);
+    renderDiceCard();
+  }
+
+  /* ================= 结算弹层 ================= */
+  /* 本地结算名次：胜者第一；其余未沉者按所在界高低、已沉者按坚持掷数排，列全所有人 */
+  function localStandings() {
+    var winner = over.winner;
+    return players.map(function (p, i) { return { p: p, seat: i }; }).sort(function (a, b) {
+      if (a.seat === winner) return -1;
+      if (b.seat === winner) return 1;
+      if (a.p.alive !== b.p.alive) return a.p.alive ? -1 : 1;
+      if (a.p.alive) {
+        var dt = CELLS[b.p.pos].tier - CELLS[a.p.pos].tier;
+        if (dt) return dt;
+      }
+      return b.p.rolls - a.p.rolls || a.seat - b.seat;
+    });
+  }
+  function localStandingsHtml() {
+    var rows = localStandings().map(function (s, idx) {
+      var fate = s.p.alive ? esc(CELLS[s.p.pos].name) : '已永沉';
+      return '<div class="srow"><span class="srank">第' + (idx + 1) + '名</span>' +
+        '<span class="sname">' + esc(s.p.name) + '</span>' +
+        '<span class="sfate">' + fate + ' · 已掷 ' + s.p.rolls + ' 次</span></div>';
+    }).join('');
+    return '<div class="standings" aria-label="本局名次">' + rows + '</div>';
+  }
+  function renderOverlay() {
+    var root = $('overlay-root');
+    if (mode !== 'online' && over) {
+      var winnerName = players[over.winner].name;
+      var ovTitle, ovBody;
+      if (over.kind === 'agari') {
+        ovTitle = '登顶——往生极乐';
+        ovBody = winnerName + '自等觉、妙觉飞入佛格，登极乐。本局共掷 ' + players[over.winner].rolls + ' 次。';
+      } else if (over.kind === 'last') {
+        ovTitle = '结算——独存者胜';
+        ovBody = '余众皆堕永沉，只剩 ' + winnerName + ' 未沉，独存为胜。';
+      } else {
+        ovTitle = '永沉——旅程终结';
+        ovBody = winnerName + '堕入无出口的永沉，本局终结。请自出发点重来。';
+      }
+      root.innerHTML =
+        '<div class="overlay" role="dialog" aria-modal="true" aria-label="本局结算"><div class="sheet">' +
+        '<img src="assets/' + (over.kind === 'agari' ? 'pureland-mural.webp' : 'yama-court.webp') + '" alt="">' +
+        '<div class="in"><h2>' + ovTitle + '</h2><p>' + ovBody + '</p>' +
+        (mode === 'cpu' ? localStandingsHtml() : '') +
+        '<button type="button" id="ov-reset">' + (over.kind === 'eichin' ? '自出发点重来' : '再来一局') + '</button></div></div></div>';
+      $('ov-reset').addEventListener('click', function () { root.innerHTML = ''; resetLocal(); });
+      return;
+    }
+    if (mode === 'online' && room && room.phase === 'finished') {
+      var endKey = room.code + ':' + room.winnerSeat + ':' + room.endKind + ':' + (room.lastRoll ? room.lastRoll.seq : 0);
+      if (dismissedEnd === endKey) { root.innerHTML = ''; return; }
+      var winner = room.players.find(function (p) { return p.seat === room.winnerSeat; });
+      var isHost = false;
+      var me = room.players.find(function (p) { return p.seat === room.youSeat; });
+      if (me && me.isHost) isHost = true;
+      root.innerHTML =
+        '<div class="overlay" role="dialog" aria-modal="true" aria-label="本局结算"><div class="sheet">' +
+        '<img src="assets/' + (room.endKind === 'agari' ? 'pureland-mural.webp' : 'yama-court.webp') + '" alt="">' +
+        '<div class="in"><h2>' + (room.endKind === 'agari' ? '登顶——往生极乐' : '结算——独存者胜') + '</h2><p>' +
+        (room.endKind === 'agari'
+          ? esc(winner ? winner.name : '') + '自等觉、妙觉飞入佛格，登极乐。本局共掷 ' + (winner ? winner.rolls : 0) + ' 次。'
+          : '余众皆堕永沉，只剩 ' + esc(winner ? winner.name : '') + ' 未沉，独存为胜。') +
+        '</p>' +
+        (isHost ? '<button type="button" id="ov-restart">重开一局</button>' : '') +
+        '<button type="button" class="ghost" id="ov-dismiss">先看盘面</button></div></div></div>';
+      if (isHost) $('ov-restart').addEventListener('click', function () { dismissedEnd = null; root.innerHTML = ''; roomAction('restart'); });
+      $('ov-dismiss').addEventListener('click', function () { dismissedEnd = endKey; root.innerHTML = ''; });
+      return;
+    }
+    root.innerHTML = '';
+  }
+
+  /* ================= 模式切换与总渲染 ================= */
+  function switchMode(m) {
+    mode = m;
+    formError = '';
+    if (m !== 'online') resetLocal();
+    else { renderAll(); pollRoom(); }
+    renderOverlay();
+  }
+  function renderAll() {
+    renderGameCard();
+    renderDiceCard();
+    renderJumpTable();
+    renderLog();
+    renderTokens(true);
+    Object.keys(cellEls).forEach(function (k) { cellEls[k].root.classList.toggle('sel', k === inspected); });
+  }
+
+  /* ================= 启动 ================= */
+  buildBoard();
+  setInspected('start');
+  // 3D 棋子层（失败静默回退平面标记）
+  if (window.JodoTokens3D) {
+    tokensApi = window.JodoTokens3D.create($('tokens3d'), {
+      onReady: function () { tokens3dOk = true; renderTokens(true); },
+      onUnavailable: function () { tokens3dOk = false; renderTokens(true); }
+    });
+    if (!tokensApi.ok) tokens3dOk = false;
+  }
+  renderAll();
+  if (mode === 'online') { startPolling(); pollRoom(); }
+  else startPolling();
+})();

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>JYOUDOsugoroku</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <img src="assets/pureland-mural.webp" alt="狩野派绢本设色来迎图：阿弥陀佛与菩萨圣众乘金云降临莲池之上">
+    <span class="byline">鷺白秋<span class="byline-seal" aria-hidden="true">秋</span></span>
+    <div class="plaque">
+      <h1>JYOUDOsugoroku</h1>
+      <p>净土双六 · 掷文字骰「南无分身诸佛」，自六道登极乐 · 联机版</p>
+      <div class="diceword" aria-hidden="true">
+        <span>南</span><span>无</span><span>分</span><span>身</span><span>诸</span><span>佛</span>
+      </div>
+    </div>
+  </header>
+
+  <section class="intro">
+    <img src="assets/traveler-ink.webp" alt="狩野派绢本设色：行脚僧持锡杖过山桥，青绿山水松瀑之间">
+    <div>
+      <h2>飞跳双六——不走步，只飞跳</h2>
+      <p>
+        每格预写六字各自的<b>飞往</b>；掷中未写之字，留原地。自下部中央<b>南阎浮州</b>出发，登顶端
+        <b>佛</b>为胜；最底另有无出口的<b>永沉</b>。点任意格可看飞往表。联机模式下，朋友在各自设备上输房号入座，同盘对弈。
+      </p>
+      <div class="startjumps">
+        <span>南→等活地狱</span>
+        <span>无→有财饿鬼</span>
+        <span>分→畜生</span>
+        <span>身→修罗</span>
+        <span>诸→仙人</span>
+        <span>佛→兜率天</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="rules" aria-label="游戏规则">
+    <h2>游戏规则</h2>
+    <p class="lead">江户流传的佛教双六：掷佛号文字骰，于十界间飞升飞堕，先登「佛」者胜，堕「永沉」者出局。</p>
+    <div class="rulegrid">
+      <div class="rule">
+        <h3><span class="no">1</span>文字骰</h3>
+        <p>骰无点数，六面为<b>南、无、分、身、诸、佛</b>——「南无分身诸佛」。每回合掷一次。</p>
+      </div>
+      <div class="rule">
+        <h3><span class="no">2</span>飞跳</h3>
+        <p>不数步。掷中某字，即<b>直飞</b>该格所写之处（升、降、平移皆有）；<b>未写之字，留原地</b>。</p>
+      </div>
+      <div class="rule">
+        <h3><span class="no">3</span>起点·南阎浮州</h3>
+        <p>众人皆自此出发。此格六字皆有飞往，全盘唯一。</p>
+        <div class="chips">
+          <span>南→等活地狱</span>
+          <span>无→有财饿鬼</span>
+          <span>分→畜生</span>
+          <span>身→修罗</span>
+          <span>诸→仙人</span>
+          <span>佛→兜率天</span>
+        </div>
+      </div>
+      <div class="rule">
+        <h3><span class="no">4</span>登顶</h3>
+        <p>终点为顶端<b>佛</b>。唯<b>等觉</b>（掷诸、佛）、<b>妙觉</b>（掷诸、佛）能飞入，须先抵此二格。</p>
+      </div>
+      <div class="rule">
+        <h3><span class="no">5</span>修行道</h3>
+        <div class="flow">
+          <span>声闻</span><i>→</i><span>缘觉</span><i>→</i><span>菩萨十地</span><i>→</i><span>补处</span><i>→</i><span>等觉·妙觉</span><i>→</i><span>佛</span>
+        </div>
+        <p>声闻、缘觉<b>只进不退</b>。十地递进：初地诸→二地、佛→三地；九地佛→右补处；十地诸→左补处、佛→右补处。</p>
+      </div>
+      <div class="rule">
+        <h3><span class="no">6</span>兜率近道</h3>
+        <div class="flow">
+          <span>兜率天</span><i>→</i><span>内兜率</span><i>→</i><span>补处</span>
+        </div>
+        <p>内兜率可直飞补处，距终点两步。然天界亦有堕格与通永沉的<b>色无边天</b>。</p>
+      </div>
+      <div class="rule danger">
+        <h3><span class="no">7</span>阎魔捷径·永沉</h3>
+        <div class="flow">
+          <span>阎魔</span><i>→</i><span>南／无直达补处</span><i>·</i><span>无间·色无边天</span><i>→</i><span>永沉</span>
+        </div>
+        <p><b>永沉</b>无出口，堕入即终局。全盘唯<b>无间</b>（掷南）、<b>色无边天</b>（掷无）通之。</p>
+      </div>
+      <div class="rule">
+        <h3><span class="no">8</span>对局</h3>
+        <p><b>独自旅行</b>、与 <b>CPU 对战</b>（总人数可选 2–4 人，电脑最多 3 位），或<b>联机对战</b>：房主建房得房号，朋友在各自设备输房号入座（2–4 人），轮流掷骰，全房同步。先登佛者胜；堕永沉者出局，只剩一人时结算。</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="layout">
+    <section class="boardcard" aria-label="双六盘面">
+      <div class="boardhead">
+        <div class="t">盘面——十界自下而上</div>
+        <div class="s">点格看飞往表</div>
+      </div>
+      <div class="boardwrap" id="boardwrap">
+        <div class="board" id="board"></div>
+        <div class="tokens3d" id="tokens3d" aria-hidden="true"></div>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <div class="card" id="game-card"></div>
+      <div class="card" id="dice-card"></div>
+      <div class="card" id="jump-card"></div>
+      <div class="card">
+        <h3>旅程记录</h3>
+        <div class="log" id="log"></div>
+      </div>
+    </aside>
+  </div>
+
+  <div class="note">
+    <b>原版依据：</b>盘面构成、文字骰与飞跳形式、关键格飞往，依岩城纪子对东京国立博物馆本《净土双六》的解说（
+    <a href="https://note.com/sakaiwaki/n/n1159e0858e27" target="_blank" rel="noopener">note 原文</a>
+    ）。关键格（南阎浮州、阎魔、无间、永沉、兜率天、内兜率、十地、补处、等觉、妙觉）按原版；余格按十界升堕之理补设（诸、佛主升，分主降，声闻、缘觉不退）。
+  </div>
+
+  <footer class="pagefoot">净土双六 · 南无分身诸佛</footer>
+  <footer class="credit">古典游戏复原 · 鷺白秋</footer>
+</div>
+
+<div id="overlay-root"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js"></script>
+<script src="board.js"></script>
+<script src="art.js"></script>
+<script src="dice3d.js"></script>
+<script src="tokens3d.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
