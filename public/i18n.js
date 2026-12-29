@@ -389,9 +389,23 @@
       else if (it.kind === 'aria') it.el.setAttribute('aria-label', val);
     });
     document.documentElement.lang = lang === 'ja' ? 'ja' : 'zh-CN';
+    applyTierTags();
     applySoundLabel();
     var lb = document.getElementById('btn-lang');
     if (lb) lb.textContent = t('lang.label');
+  }
+  /* 盘面左侧十界界名签：DOM 元素由 app.js 据 art.js tierTags() 生成，
+   * 类名为 'tiertag tl<界号>'，文本初始为 board.js 的中文界名。此处按
+   * 类名中的界号逐个改写为当前语言的 tierLabel()；盘面只建一次，
+   * 故 applyStatic() 每次应用语言时顺带刷新，app.js 建盘后亦调用一次，
+   * 保证初始语言为日文（localStorage 恢复）时同样正确。 */
+  function applyTierTags() {
+    document.querySelectorAll('.tiertag').forEach(function (el) {
+      var m = /(?:^|\s)tl(\d+)(?:\s|$)/.exec(el.className || '');
+      if (!m) return;
+      var label = tierLabel(+m[1]);
+      if (label) el.textContent = label;
+    });
   }
   /* 音效按钮：sound.js 拥有其开关逻辑与文案，本模块仅按当前语言与
    * JodoSound.isMuted() 改写标签；sound.js 在点击时也会改写为中文，
@@ -424,6 +438,7 @@
     kana: kana,
     translateServerLog: translateServerLog,
     applyStatic: applyStatic,
+    applyTierTags: applyTierTags,
     applySoundLabel: applySoundLabel,
     onChange: function (fn) { changeCbs.push(fn); }
   };

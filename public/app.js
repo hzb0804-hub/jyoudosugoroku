@@ -133,6 +133,9 @@
       cellEls[id] = { root: btn, tokensEl: btn.querySelector('.tokens') };
     });
     board.appendChild(frag);
+    /* 界名签文本初始为中文，建盘后按当前语言校正一次（其后语言切换
+     * 由 i18n.applyStatic 内的 applyTierTags 负责） */
+    if (I && I.applyTierTags) I.applyTierTags();
   }
 
   /* ================= 状态 ================= */
