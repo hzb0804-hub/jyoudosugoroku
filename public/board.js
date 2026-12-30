@@ -29,7 +29,7 @@ var TIERS={
  3:{label:"畜生界",cells:[["chikusho","畜生",1],["sakana","鱼·水族",2],["uma","马",3],["tori","鸟",4],["ryu","龙",7],["hebi","蛇",8],["kitsune","狐",9],["saru","猿",10]]},
  4:{label:"阿修罗界",cells:[["shura","修罗",1],["rako","罗睺阿修罗",2],["bimashitsu","毗摩质多罗",3],["senshura","战修罗",4],["fun'nu","忿怒修罗",5],["kaishura","海修罗",6],["sanshura","山修罗",7],["toshura","斗争修罗",8],["kijun","归顺修罗",9],["shuragu","修罗宫",10]]},
  5:{label:"人间界",cells:[["nannin","南阎浮之人",1],["sennin","仙人",2],["hyakusho","百姓",3],["shonin","商人",4],["shokunin","工匠",5],["gakusha","学者",6],["bushi","武士",7],["so","僧",8],["ni","尼",9],["choja","长者",10]]},
- 6:{label:"天上界",cells:[["shitenno","四天王天",1],["toriten","忉利天",2],["yamaten","夜摩天",3],["tosotsu","兜率天",4],["naitosotsu","内兜率",5],["kerakuten","化乐天",6],["takejizai","他化自在天",7],["shikukyu","色究竟天",8],["shikumuhen","色无边天",9],["mushikiten","无色界天",10]]},
+ 6:{label:"天上界",cells:[["shitenno","四天王天",1],["toriten","忉利天",2],["yamaten","夜摩天",3],["tosotsu","兜率天",4],["naitosotsu","内兜率",5],["kerakuten","化乐天",6],["takejizai","他化自在天",7],["shikukyu","色究竟天",8],["shikumuhen","空无边处天",9],["mushikiten","非想非非想天",10]]},
  7:{label:"声闻界",cells:[["sudako","须陀洹向",1],["sudaka","须陀洹果",2],["shidako","斯陀含向",3],["shidaka","斯陀含果",4],["anako","阿那含向",5],["anaka","阿那含果",6],["arako","阿罗汉向",7],["araka","阿罗汉果",8],["kendo","见道",9],["shudo","修道",10]]},
  8:{label:"缘觉界",cells:[["shiryo","资粮位",1],["kagyo","加行位",2],["kendoe","见道位",3],["shudoe","修道位",4],["mugaku","无学道",5],["dokkaku","独觉",6],["hekishi","辟支佛",7],["rinsei","林栖独觉",8],["bukyo","部行独觉",9],["rin'yu","鳞喻独觉",10]]},
  9:{label:"菩萨界",cells:[["ji1","初地",1],["ji2","二地",2],["ji3","三地",3],["ji4","四地",4],["ji5","五地",5],["ji6","六地",6],["ji7","七地",7],["ji8","八地",8],["ji9","九地",9],["ji10","十地",10]]},
@@ -43,7 +43,7 @@ Object.keys(TIERS).forEach(function(t){
   });
 });
 CELLS["start"]={id:"start",name:"南阎浮州",tier:0,col:5};
-var KEY={"start":1,"enma":1,"muken":1,"eichin":1,"tosotsu":1,"naitosotsu":1,"sahosho":1,"uhosho":1,"tokaku":1,"myokaku":1,"agari":1,"ji1":1,"ji10":1,"shikumuhen":1};
+var KEY={"start":1,"enma":1,"muken":1,"eichin":1,"tosotsu":1,"naitosotsu":1,"sahosho":1,"uhosho":1,"tokaku":1,"myokaku":1,"agari":1,"ji1":1,"ji10":1,"mushikiten":1};
 var SUB={
  start:"六字皆有飞往。",
  enma:"掷南、无，直飞补处——捷径之格。",
@@ -105,7 +105,6 @@ var EXPLICIT={
  start:{"南":"tokkatsu","无":"usaikaki","分":"chikusho","身":"shura","诸":"sennin","佛":"tosotsu"},
  enma:{"南":"sahosho","无":"uhosho","分":"tokkatsu","身":"shugo","诸":"sennin","佛":"tosotsu"},
  muken:{"南":"eichin","无":"enma","分":"daishonetsu","身":"shonetsu","诸":"usaikaki"},
- shikumuhen:{"南":"kerakuten","无":"eichin","分":"choja","身":"yamaten","诸":"mushikiten","佛":"naitosotsu"},
  tosotsu:{"南":"toriten","无":"yamaten","分":"kerakuten","身":"naitosotsu","诸":"naitosotsu","佛":"naitosotsu"},
  naitosotsu:{"南":"sahosho","无":"tosotsu","分":"tosotsu","身":"sahosho","诸":"sahosho","佛":"uhosho"},
  ji1:{"诸":"ji2","佛":"ji3"},
@@ -122,7 +121,8 @@ var EXPLICIT={
  uhosho:{"南":"myokaku","无":"myokaku","分":"ji10","身":"ji9","诸":"myokaku","佛":"tokaku"},
  tokaku:{"南":"sahosho","无":"sahosho","分":"sahosho","身":"uhosho","诸":"agari","佛":"agari"},
  myokaku:{"南":"uhosho","无":"uhosho","分":"uhosho","身":"sahosho","诸":"agari","佛":"agari"},
- eichin:{}, agari:{}
+ eichin:{}, agari:{},
+ mushikiten:{"南":"kerakuten","无":"eichin","分":"choja","身":"yamaten","诸":"shikumuhen","佛":"naitosotsu"}
 };
 var JUMPS={};
 Object.keys(CELLS).forEach(function(id){
